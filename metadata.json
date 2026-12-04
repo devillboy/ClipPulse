@@ -1,0 +1,6 @@
+{
+  "name": "ClipPulse",
+  "description": "Autonomous AI viral video clipping studio with automated 9:16 editing, animated captions, royalty-free beat mixing, SEO optimization, and YouTube Shorts auto-publishing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

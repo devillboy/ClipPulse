@@ -1,0 +1,106 @@
+{
+  "entities": {
+    "Project": {
+      "title": "Project",
+      "description": "A YouTube video or uploaded source project analyzed for viral vertical clips.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceType": { "type": "string", "enum": ["youtube", "upload", "trend"] },
+        "youtubeUrl": { "type": "string", "maxLength": 500 },
+        "youtubeVideoId": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "channelName": { "type": "string", "maxLength": 140 },
+        "thumbnailUrl": { "type": "string", "maxLength": 500 },
+        "durationSec": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "clipCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "sourceType", "title", "durationSec", "clipCount", "createdAt", "updatedAt"]
+    },
+    "ViralClip": {
+      "title": "ViralClip",
+      "description": "An AI-extracted short-form clip with captions, viral metrics, studio edit settings, and SEO metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "hook": { "type": "string", "maxLength": 320 },
+        "transcript": { "type": "string", "maxLength": 4000 },
+        "startSec": { "type": "number" },
+        "endSec": { "type": "number" },
+        "viralScore": { "type": "number" },
+        "captions": { "type": "array" },
+        "metrics": { "type": "object", "description": "Immutable AI viral scoring breakdown (hookScore, pacingScore, topicVelocity, shareability, retentionTips)." },
+        "studio": { "type": "object", "description": "Visual, caption, voiceover, music, SFX, and framing configuration." },
+        "seo": { "type": "object", "description": "YouTube Shorts SEO title, description, hashtags, keywords, and score." },
+        "status": { "type": "string", "enum": ["draft", "ready", "scheduled", "published"] },
+        "publishedUrl": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "projectId", "ownerId", "title", "hook", "transcript", "startSec", "endSec", "viralScore", "captions", "metrics", "studio", "seo", "status", "createdAt", "updatedAt"]
+    },
+    "PublishJob": {
+      "title": "PublishJob",
+      "description": "A scheduled or completed automated publishing job targeting YouTube Shorts or Instagram Reels.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clipId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clipTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "platform": { "type": "string", "enum": ["youtube_shorts", "instagram_reels"] },
+        "privacy": { "type": "string", "enum": ["public", "unlisted", "private"] },
+        "scheduledFor": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["queued", "publishing", "scheduled", "published", "failed"] },
+        "youtubeVideoId": { "type": "string", "maxLength": 64 },
+        "youtubeUrl": { "type": "string", "maxLength": 300 },
+        "errorMessage": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "clipId", "clipTitle", "platform", "privacy", "status", "createdAt", "updatedAt"]
+    },
+    "AutomationRule": {
+      "title": "AutomationRule",
+      "description": "Per-user autopilot configuration for automatic clip filtering, SEO enhancement, and scheduled YouTube publishing.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "enabled": { "type": "boolean" },
+        "minViralScore": { "type": "number" },
+        "cadence": { "type": "string", "enum": ["daily", "twice_daily", "three_per_week", "manual"] },
+        "defaultPrivacy": { "type": "string", "enum": ["public", "unlisted", "private"] },
+        "autoSeoEnabled": { "type": "boolean" },
+        "preferredCaptionStyle": { "type": "string", "enum": ["hormozi", "beast_pop", "karaoke", "neon", "clean", "boxed"] },
+        "preferredMusicTrack": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "enabled", "minViralScore", "cadence", "defaultPrivacy", "autoSeoEnabled", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "User-owned source video projects analyzed by ClipPulse."
+    },
+    "/users/{userId}/clips/{clipId}": {
+      "schema": { "$ref": "#/entities/ViralClip" },
+      "description": "User-owned AI viral short clips with captions, pro edit settings, voiceover metadata, and SEO packs."
+    },
+    "/users/{userId}/publishQueue/{jobId}": {
+      "schema": { "$ref": "#/entities/PublishJob" },
+      "description": "User-owned YouTube Shorts and Reels auto-publish jobs."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AutomationRule" },
+      "description": "User-owned autopilot publishing preferences."
+    }
+  }
+}
