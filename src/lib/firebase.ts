@@ -27,6 +27,12 @@ import type {
   ViralClip,
   PublishJob,
   AutomationRule,
+  UserSubscriptionProfile,
+  FacecamConfig,
+  TimelineSfxEvent,
+  TimelineZoomKeyframe,
+  TimelineTextOverlay,
+  ColorAdjustments,
 } from '../types';
 
 const app = initializeApp(firebaseConfig);
@@ -132,12 +138,14 @@ export function subscribeUserWorkspace(
     onClips: (clips: ViralClip[]) => void;
     onJobs: (jobs: PublishJob[]) => void;
     onAutomation: (rule: AutomationRule | null) => void;
+    onBilling?: (profile: UserSubscriptionProfile | null) => void;
   }
 ) {
   const projectsPath = `users/${userId}/projects`;
   const clipsPath = `users/${userId}/clips`;
   const jobsPath = `users/${userId}/publishQueue`;
   const settingsPath = `users/${userId}/settings/autopilot`;
+  const billingPath = `users/${userId}/billing/profile`;
 
   const unsubProjects = onSnapshot(
     query(collection(db, projectsPath), where('ownerId', '==', userId)),
@@ -201,6 +209,10 @@ export function subscribeUserWorkspace(
             captionPosition: (studio.captionPosition as ViralClip['captionPosition']) || 'bottom',
             layoutMode: (studio.layoutMode as ViralClip['layoutMode']) || 'smart_crop',
             colorGrade: (studio.colorGrade as ViralClip['colorGrade']) || 'viral_punch',
+            colorAdjust:
+              studio.colorAdjust && typeof studio.colorAdjust === 'object'
+                ? (studio.colorAdjust as ColorAdjustments)
+                : undefined,
             autoZoom: typeof studio.autoZoom === 'boolean' ? studio.autoZoom : true,
             hookBanner: typeof studio.hookBanner === 'boolean' ? studio.hookBanner : true,
             playbackSpeed: typeof studio.playbackSpeed === 'number' ? studio.playbackSpeed : 1.05,
@@ -210,12 +222,27 @@ export function subscribeUserWorkspace(
             language: (studio.language as ViralClip['language']) || 'en',
             autoDucking: typeof studio.autoDucking === 'boolean' ? studio.autoDucking : true,
             musicTrackId: String(studio.musicTrackId || 'tech_pulse'),
-            musicVolume: typeof studio.musicVolume === 'number' ? studio.musicVolume : 0.28,
+            musicVolume: typeof studio.musicVolume === 'number' ? studio.musicVolume : 0.4,
+            musicOffsetSec: typeof studio.musicOffsetSec === 'number' ? studio.musicOffsetSec : 0,
             voiceVolume: typeof studio.voiceVolume === 'number' ? studio.voiceVolume : 0.95,
             sfxPack: (studio.sfxPack as ViralClip['sfxPack']) || 'viral_hits',
-            sfxVolume: typeof studio.sfxVolume === 'number' ? studio.sfxVolume : 0.65,
+            sfxVolume: typeof studio.sfxVolume === 'number' ? studio.sfxVolume : 0.72,
             focalX: typeof studio.focalX === 'number' ? studio.focalX : 0.5,
+            focalY: typeof studio.focalY === 'number' ? studio.focalY : 0.5,
             zoom: typeof studio.zoom === 'number' ? studio.zoom : 1.05,
+            facecam:
+              studio.facecam && typeof studio.facecam === 'object'
+                ? (studio.facecam as FacecamConfig)
+                : undefined,
+            sfxEvents: Array.isArray(studio.sfxEvents)
+              ? (studio.sfxEvents as TimelineSfxEvent[])
+              : [],
+            zoomKeyframes: Array.isArray(studio.zoomKeyframes)
+              ? (studio.zoomKeyframes as TimelineZoomKeyframe[])
+              : [],
+            textOverlays: Array.isArray(studio.textOverlays)
+              ? (studio.textOverlays as TimelineTextOverlay[])
+              : [],
             seoTitle: String(seo.seoTitle || data.title || ''),
             seoDescription: String(seo.seoDescription || ''),
             hashtags: Array.isArray(seo.hashtags) ? (seo.hashtags as string[]) : [],
@@ -293,11 +320,41 @@ export function subscribeUserWorkspace(
     }
   );
 
+  const unsubBilling = callbacks.onBilling
+    ? onSnapshot(
+        doc(db, billingPath),
+        (snap) => {
+          if (!snap.exists()) {
+            callbacks.onBilling?.(null);
+            return;
+          }
+          const data = snap.data();
+          const plan = data.plan === 'pro' || data.plan === 'agency' ? data.plan : 'free';
+          const billingCycle = data.billingCycle === 'yearly' ? 'yearly' : 'monthly';
+          callbacks.onBilling?.({
+            ownerId: String(data.ownerId || userId),
+            plan,
+            billingCycle,
+            periodKey: String(data.periodKey || ''),
+            extractionsUsed: Math.max(0, Number(data.extractionsUsed) || 0),
+            voiceoversUsed: Math.max(0, Number(data.voiceoversUsed) || 0),
+            exportsUsed: Math.max(0, Number(data.exportsUsed) || 0),
+            updatedAtIso: toIso(data.updatedAt),
+          });
+        },
+        (err) => {
+          console.error('Billing listener error:', err);
+          handleFirestoreError(err, OperationType.GET, billingPath);
+        }
+      )
+    : () => {};
+
   return () => {
     unsubProjects();
     unsubClips();
     unsubJobs();
     unsubSettings();
+    unsubBilling();
   };
 }
 
@@ -351,8 +408,13 @@ function buildClipMetricsMap(clip: Partial<ViralClip>) {
   };
 }
 
+const VALID_SFX_TYPES = new Set(['boom', 'whoosh', 'pop', 'riser', 'ding', 'shutter', 'glitch']);
+const VALID_FACECAM_SOURCES = new Set(['off', 'crop_same_video', 'upload_or_record']);
+const VALID_FACECAM_LAYOUTS = new Set(['split_bottom', 'split_top', 'pip_circle', 'pip_card']);
+const VALID_TEXT_STYLES = new Set(['hook_pill', 'bold_impact', 'neon_label']);
+
 function buildClipStudioMap(clip: Partial<ViralClip>) {
-  return {
+  const studioMap: Record<string, unknown> = {
     aspectRatio: clip.aspectRatio && VALID_ASPECT_RATIOS.has(clip.aspectRatio) ? clip.aspectRatio : '9:16',
     captionsEnabled: clip.captionsEnabled === undefined ? true : Boolean(clip.captionsEnabled),
     captionStyle: clip.captionStyle && VALID_CAPTION_STYLES.has(clip.captionStyle) ? clip.captionStyle : 'hormozi',
@@ -374,13 +436,77 @@ function buildClipStudioMap(clip: Partial<ViralClip>) {
     language: clip.language && VALID_LANGUAGES.has(clip.language) ? clip.language : 'en',
     autoDucking: clip.autoDucking === undefined ? true : Boolean(clip.autoDucking),
     musicTrackId: String(clip.musicTrackId || 'tech_pulse').slice(0, 64),
-    musicVolume: clampNum(clip.musicVolume, 0, 1, 0.28),
+    musicVolume: clampNum(clip.musicVolume, 0, 1, 0.4),
+    musicOffsetSec: clampNum(clip.musicOffsetSec, 0, 3600, 0),
     voiceVolume: clampNum(clip.voiceVolume, 0, 1, 0.95),
     sfxPack: clip.sfxPack && VALID_SFX_PACKS.has(clip.sfxPack) ? clip.sfxPack : 'viral_hits',
-    sfxVolume: clampNum(clip.sfxVolume, 0, 1, 0.65),
+    sfxVolume: clampNum(clip.sfxVolume, 0, 1, 0.72),
     focalX: clampNum(clip.focalX, 0, 1, 0.5),
+    focalY: clampNum(clip.focalY, 0, 1, 0.5),
     zoom: clampNum(clip.zoom, 1, 2.5, 1.05),
   };
+
+  if (clip.colorAdjust && typeof clip.colorAdjust === 'object') {
+    studioMap.colorAdjust = {
+      brightness: clampNum(clip.colorAdjust.brightness, 0.5, 1.6, 1),
+      contrast: clampNum(clip.colorAdjust.contrast, 0.5, 1.7, 1),
+      saturation: clampNum(clip.colorAdjust.saturation, 0, 2.2, 1),
+    };
+  }
+
+  if (clip.facecam && typeof clip.facecam === 'object') {
+    studioMap.facecam = {
+      enabled: Boolean(clip.facecam.enabled),
+      sourceMode: VALID_FACECAM_SOURCES.has(clip.facecam.sourceMode)
+        ? clip.facecam.sourceMode
+        : 'crop_same_video',
+      layout: VALID_FACECAM_LAYOUTS.has(clip.facecam.layout)
+        ? clip.facecam.layout
+        : 'split_bottom',
+      pipX: clampNum(clip.facecam.pipX, 0.05, 0.95, 0.78),
+      pipY: clampNum(clip.facecam.pipY, 0.05, 0.95, 0.24),
+      pipScale: clampNum(clip.facecam.pipScale, 0.16, 0.6, 0.34),
+      cropX: clampNum(clip.facecam.cropX, 0, 1, 0.82),
+      cropY: clampNum(clip.facecam.cropY, 0, 1, 0.78),
+      cropZoom: clampNum(clip.facecam.cropZoom, 1, 3.5, 2.1),
+      mirror: Boolean(clip.facecam.mirror),
+      borderHex: String(clip.facecam.borderHex || '#E11D48').slice(0, 16),
+      volume: clampNum(clip.facecam.volume, 0, 1, 0.85),
+      startOffsetSec: clampNum(clip.facecam.startOffsetSec, 0, 3600, 0),
+    };
+  }
+
+  if (Array.isArray(clip.sfxEvents)) {
+    studioMap.sfxEvents = clip.sfxEvents.slice(0, 32).map((ev) => ({
+      id: sanitizeId(String(ev.id || 'sfx')),
+      timeSec: clampNum(ev.timeSec, 0, 3600, 0),
+      sfx: VALID_SFX_TYPES.has(ev.sfx) ? ev.sfx : 'boom',
+      volume: clampNum(ev.volume, 0, 1, 0.75),
+    }));
+  }
+
+  if (Array.isArray(clip.zoomKeyframes)) {
+    studioMap.zoomKeyframes = clip.zoomKeyframes.slice(0, 24).map((kf) => ({
+      id: sanitizeId(String(kf.id || 'zm')),
+      timeSec: clampNum(kf.timeSec, 0, 3600, 0),
+      durationSec: clampNum(kf.durationSec, 0.2, 15, 1.2),
+      targetZoom: clampNum(kf.targetZoom, 1, 2.5, 1.25),
+      shake: Boolean(kf.shake),
+    }));
+  }
+
+  if (Array.isArray(clip.textOverlays)) {
+    studioMap.textOverlays = clip.textOverlays.slice(0, 16).map((ov) => ({
+      id: sanitizeId(String(ov.id || 'txt')),
+      text: String(ov.text || '').slice(0, 80),
+      startSec: clampNum(ov.startSec, 0, 3600, 0),
+      endSec: clampNum(ov.endSec, 0.2, 3600, 2.5),
+      yPercent: clampNum(ov.yPercent, 0.1, 0.9, 0.3),
+      style: VALID_TEXT_STYLES.has(ov.style) ? ov.style : 'hook_pill',
+    }));
+  }
+
+  return studioMap;
 }
 
 function buildClipSeoMap(seo: Partial<Pick<ViralClip, 'seoTitle' | 'seoDescription' | 'hashtags' | 'keywords' | 'seoScore'>>, fallbackTitle = 'Viral Short') {
@@ -497,6 +623,7 @@ export async function updateClipStudioEdits(
       | 'captionPosition'
       | 'layoutMode'
       | 'colorGrade'
+      | 'colorAdjust'
       | 'autoZoom'
       | 'hookBanner'
       | 'playbackSpeed'
@@ -507,11 +634,17 @@ export async function updateClipStudioEdits(
       | 'autoDucking'
       | 'musicTrackId'
       | 'musicVolume'
+      | 'musicOffsetSec'
       | 'voiceVolume'
       | 'sfxPack'
       | 'sfxVolume'
       | 'focalX'
+      | 'focalY'
       | 'zoom'
+      | 'facecam'
+      | 'sfxEvents'
+      | 'zoomKeyframes'
+      | 'textOverlays'
       | 'status'
     >
   >
@@ -674,6 +807,29 @@ export async function saveAutomationRuleInCloud(userId: string, rule: Automation
       autoSeoEnabled: Boolean(rule.autoSeoEnabled),
       preferredCaptionStyle: rule.preferredCaptionStyle,
       preferredMusicTrack: rule.preferredMusicTrack.slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveUserSubscriptionInCloud(
+  userId: string,
+  profile: UserSubscriptionProfile
+) {
+  const path = `users/${userId}/billing/profile`;
+  try {
+    const safePlan = profile.plan === 'pro' || profile.plan === 'agency' ? profile.plan : 'free';
+    const safeCycle = profile.billingCycle === 'yearly' ? 'yearly' : 'monthly';
+    await setDoc(doc(db, path), {
+      ownerId: userId,
+      plan: safePlan,
+      billingCycle: safeCycle,
+      periodKey: String(profile.periodKey || '').slice(0, 16),
+      extractionsUsed: Math.max(0, Math.min(100000, Math.round(profile.extractionsUsed || 0))),
+      voiceoversUsed: Math.max(0, Math.min(100000, Math.round(profile.voiceoversUsed || 0))),
+      exportsUsed: Math.max(0, Math.min(100000, Math.round(profile.exportsUsed || 0))),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

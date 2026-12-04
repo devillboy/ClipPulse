@@ -27,6 +27,7 @@ const upload = multer({
 const OPENROUTER_MODELS = [
   'anthropic/claude-3.5-sonnet',
   'openai/gpt-4o',
+  'google/gemini-2.5-pro',
   'google/gemini-2.5-flash',
   'openai/gpt-4o-mini',
   'meta-llama/llama-3.3-70b-instruct:free',
@@ -620,6 +621,7 @@ interface YouTubeDeepIntel {
   durationSec: number;
   chapters: YouTubeChapter[];
   heatmapPeaks: YouTubeHeatmapPeak[];
+  transcriptSnippet: string;
 }
 
 function parseTimestampStringsFromDescription(desc: string): YouTubeChapter[] {
@@ -678,6 +680,7 @@ async function fetchYouTubeDeepIntelligence(videoId: string): Promise<YouTubeDee
     durationSec: 0,
     chapters: [],
     heatmapPeaks: [],
+    transcriptSnippet: '',
   };
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return empty;
 
@@ -784,12 +787,55 @@ async function fetchYouTubeDeepIntelligence(videoId: string): Promise<YouTubeDee
       chapters.push(...parseTimestampStringsFromDescription(descriptionSnippet));
     }
 
+    // Attempt to extract real timestamped YouTube timedtext captions when embedded in watch HTML
+    let transcriptSnippet = '';
+    const captionUrlMatch = html.match(
+      /"captionTracks":\[\{"baseUrl":"(https:\\\/\\\/www\.youtube\.com\\\/api\\\/timedtext[^"]+)"/
+    );
+    if (captionUrlMatch?.[1]) {
+      try {
+        const decodedTrackUrl = captionUrlMatch[1]
+          .replace(/\\u0026/g, '&')
+          .replace(/\\\//g, '/');
+        const parsedTrack = new URL(decodedTrackUrl);
+        if (parsedTrack.hostname === 'www.youtube.com' && parsedTrack.pathname === '/api/timedtext') {
+          parsedTrack.searchParams.set('fmt', 'json3');
+          const capRes = await fetch(parsedTrack.toString(), {
+            signal: AbortSignal.timeout(4500),
+            headers: { 'User-Agent': 'ClipPulse/2.0' },
+          });
+          if (capRes.ok) {
+            const capJson = (await capRes.json()) as {
+              events?: Array<{ tStartMs?: number; segs?: Array<{ utf8?: string }> }>;
+            };
+            const lines: string[] = [];
+            for (const ev of capJson.events || []) {
+              const text = (ev.segs || [])
+                .map((s) => s.utf8 || '')
+                .join('')
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (text && text !== '\n') {
+                const sec = Math.round((ev.tStartMs || 0) / 1000);
+                lines.push(`[${sec}s] ${text}`);
+              }
+              if (lines.join(' ').length > 3600) break;
+            }
+            transcriptSnippet = lines.join('\n').slice(0, 3600);
+          }
+        }
+      } catch {
+        // Non-fatal: continue with heatmap peaks, chapters & description
+      }
+    }
+
     const heatmapPeaks = pickTopNonOverlappingPeaks(rawHeat, durationSec || 600, 6);
     return {
       descriptionSnippet: descriptionSnippet.slice(0, 2400),
       durationSec,
       chapters: chapters.slice(0, 20),
       heatmapPeaks,
+      transcriptSnippet,
     };
   } catch {
     return empty;
@@ -1245,17 +1291,21 @@ app.post('/api/ai/extract-clips', async (req: Request, res: Response) => {
     const safeClipCount = Math.min(Math.max(Number(clipCount) || 4, 2), 5);
     const safeLang = ['en', 'hi', 'hinglish'].includes(String(language)) ? String(language) : 'en';
 
-    // Automatically pull REAL YouTube Most-Replayed heatmap peaks, real chapters & full description
+    // Automatically pull REAL YouTube Most-Replayed heatmap peaks, chapters, captions & description
     const ytParsed = youtubeUrl ? extractYouTubeVideoId(String(youtubeUrl)) : null;
     const ytIntel: YouTubeDeepIntel = ytParsed
       ? await fetchYouTubeDeepIntelligence(ytParsed.videoId)
-      : { descriptionSnippet: '', durationSec: 0, chapters: [], heatmapPeaks: [] };
+      : { descriptionSnippet: '', durationSec: 0, chapters: [], heatmapPeaks: [], transcriptSnippet: '' };
 
     const safeDuration = Math.min(
       Math.max(ytIntel.durationSec || Number(durationSec) || 420, 15),
       14400
     );
     const mergedDescription = (ytIntel.descriptionSnippet || String(descriptionSnippet || '')).slice(0, 2200);
+    const mergedTranscript = [ytIntel.transcriptSnippet, String(transcriptHint || '')]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 4200);
     const hasYouTubeSource = Boolean(ytParsed);
 
     const chaptersContext =
@@ -1284,10 +1334,10 @@ app.post('/api/ai/extract-clips', async (req: Request, res: Response) => {
           : 'Write spoken hooks, captions/scripts, and SEO titles in punchy, scroll-stopping English.';
 
     const systemPrompt =
-      'You are ClipPulse AI, an elite short-form viral video director and YouTube Shorts editor. You MUST ground every clip directly in the real source YouTube video timestamps, Most-Replayed heatmap peaks, chapters, and description — never invent unrelated topics. Return ONLY valid raw JSON with no markdown code fences.';
+      'You are ClipPulse AI Director — the world’s top YouTube Shorts, Reels, and TikTok viral retention strategist. You engineer clips with 3-second pattern-interrupt hooks, open loops, punchy payoff arcs, and exact real-video timestamps anchored to Most-Replayed peaks, chapters, and real spoken transcript lines. Never invent unrelated topics. Return ONLY valid raw JSON with no markdown fences.';
 
     const userPrompt = [
-      `Analyze this REAL source video and cut exactly ${safeClipCount} high-retention vertical clips optimized for ${targetPlatform === 'instagram_reels' ? 'Instagram Reels' : 'YouTube Shorts'}.`,
+      `Analyze this REAL source video and cut exactly ${safeClipCount} high-retention vertical clips engineered to maximize 3-second hold rate, watch-through %, and replays on ${targetPlatform === 'instagram_reels' ? 'Instagram Reels' : 'YouTube Shorts'}.`,
       langInstruction,
       `Source Title: ${String(title).slice(0, 240)}`,
       `Channel: ${String(channelName).slice(0, 140)}`,
@@ -1296,14 +1346,15 @@ app.post('/api/ai/extract-clips', async (req: Request, res: Response) => {
       heatmapContext,
       chaptersContext,
       mergedDescription ? `Real Video Description: ${mergedDescription.slice(0, 1600)}` : '',
-      transcriptHint
-        ? `${hasRealTranscript ? 'Real Transcribed Speech' : 'Notes/Context'}: ${String(transcriptHint).slice(0, 4000)}`
+      mergedTranscript
+        ? `${hasRealTranscript || ytIntel.transcriptSnippet ? 'Real Timestamped Video Speech' : 'Notes/Context'}: ${mergedTranscript}`
         : '',
-      `CRITICAL RULES:`,
-      `1. Each clip's startSec and endSec MUST be real non-overlapping 18-45 second segments inside 0..${safeDuration}s. If Most Replayed peaks or Chapters are provided above, align each clip's startSec/endSec directly to those real peak/chapter windows!`,
-      `2. Match each clip's title, hook, caption transcript, and SEO pack strictly to what happens in THAT segment of "${String(title).slice(0, 120)}".`,
+      `VIRAL DIRECTOR RULES:`,
+      `1. Each clip's startSec and endSec MUST be real non-overlapping 18-45 second segments inside 0..${safeDuration}s. Align directly to the Most-Replayed peaks, Chapters, or timestamped speech above!`,
+      `2. Open every clip's hook with a concrete curiosity gap, bold contrast, or specific number directly from that moment of "${String(title).slice(0, 120)}".`,
+      `3. Match recommendedMusicTrackId to the clip mood: high-energy/shock -> "phonk_drive" or "trap_viral", AI/tech/explainer -> "tech_pulse", podcast/story -> "lofi_podcast", dramatic business/reveal -> "cinematic_tension", creator tips -> "upbeat_creator".`,
       `Return a JSON object with exact shape:`,
-      `{"projectSummary":"2-sentence summary of the real video and selected viral moments","clips":[{"title":"...","hook":"...","transcript":"40-65 word punchy spoken caption/commentary matching this exact clip moment","startSec":10,"endSec":36,"viralScore":91,"hookScore":93,"pacingScore":88,"topicVelocity":90,"shareability":89,"retentionTips":["tip1","tip2","tip3"],"seoTitle":"<=72 chars","seoDescription":"2-3 punchy lines + CTA","hashtags":["#shorts","#tag2"],"keywords":["kw1","kw2"],"seoScore":90,"recommendedMusicTrackId":"phonk_drive"}]}`,
+      `{"projectSummary":"2-sentence summary of the real video and why these exact viral moments were chosen","clips":[{"title":"...","hook":"...","transcript":"42-68 word punchy spoken caption/commentary matching this exact clip moment","startSec":10,"endSec":36,"viralScore":92,"hookScore":94,"pacingScore":90,"topicVelocity":91,"shareability":90,"retentionTips":["tip1","tip2","tip3"],"seoTitle":"<=72 chars high-CTR title","seoDescription":"2-3 punchy lines + CTA","hashtags":["#shorts","#tag2"],"keywords":["kw1","kw2"],"seoScore":91,"recommendedMusicTrackId":"phonk_drive"}]}`,
       `Allowed recommendedMusicTrackId values: "phonk_drive", "lofi_podcast", "cinematic_tension", "tech_pulse", "trap_viral", "upbeat_creator".`,
     ]
       .filter(Boolean)
@@ -1427,10 +1478,10 @@ app.post('/api/ai/extract-clips', async (req: Request, res: Response) => {
         language: safeLang,
         autoDucking: true,
         musicTrackId: musicId,
-        musicVolume: hasYouTubeSource ? 0.14 : 0.28,
+        musicVolume: hasYouTubeSource ? 0.38 : 0.44,
         voiceVolume: 0.95,
         sfxPack: 'viral_hits',
-        sfxVolume: 0.55,
+        sfxVolume: 0.72,
         focalX: 0.5,
         zoom: 1.05,
         seoTitle: String(raw.seoTitle || raw.title || '').slice(0, 100),
@@ -1457,13 +1508,120 @@ app.post('/api/ai/extract-clips', async (req: Request, res: Response) => {
       provider,
       realVideoIntel: {
         durationSec: safeDuration,
-        chaptersDetected: ytIntel.chapters.length,
-        heatmapPeaksDetected: ytIntel.heatmapPeaks.length,
+        chaptersCount: ytIntel.chapters.length,
+        heatmapPeaksCount: ytIntel.heatmapPeaks.length,
+        hasLiveTranscript: Boolean(ytIntel.transcriptSnippet),
       },
     });
   } catch (error) {
     console.error('AI extract-clips error:', error);
     return res.status(500).json({ error: 'Unable to extract clips right now. Please try again.' });
+  }
+});
+
+// ============================================================================
+// 6b. AI Viral Hook & Retention Script Rewriter (Studio Power Boost)
+// ============================================================================
+
+app.post('/api/ai/viral-rewrite', async (req: Request, res: Response) => {
+  try {
+    const title = String(req.body?.title || 'Viral Short').slice(0, 180);
+    const hook = String(req.body?.hook || '').slice(0, 320);
+    const transcript = String(req.body?.transcript || '').slice(0, 3000);
+    const durationSec = Math.max(8, Math.min(60, Number(req.body?.durationSec) || 25));
+    const language = ['en', 'hi', 'hinglish'].includes(String(req.body?.language))
+      ? String(req.body?.language)
+      : 'en';
+    const style = ['curiosity', 'contrarian', 'story', 'fast_blueprint'].includes(
+      String(req.body?.style)
+    )
+      ? String(req.body?.style)
+      : 'curiosity';
+
+    const styleDirective: Record<string, string> = {
+      curiosity: 'Open with a razor-sharp curiosity gap that makes scrolling away impossible, then pay it off cleanly.',
+      contrarian: 'Challenge common wisdom in the first 2 seconds with a bold contrarian statement backed by proof.',
+      story: 'Use tight micro-storytelling (tension -> turning point -> crisp lesson) with zero filler.',
+      fast_blueprint: 'Deliver a rapid-fire 3-step actionable framework with punchy short clauses for high saves.',
+    };
+
+    const langDirective =
+      language === 'hi'
+        ? 'Write strictly in natural viral Hindi (Devanagari).'
+        : language === 'hinglish'
+          ? 'Write strictly in energetic modern Indian Hinglish (Romanized Hindi + English).'
+          : 'Write strictly in crisp, high-retention English.';
+
+    const { data, provider } = await runStructuredJsonWithFallback<{
+      hook: string;
+      transcript: string;
+      seoTitle: string;
+      viralScore: number;
+      hookScore: number;
+      retentionTips: string[];
+    }>({
+      systemPrompt:
+        'You are ClipPulse Viral Script Doctor. Rewrite short-form hooks and scripts for maximum 3-second retention and completion rate. Return ONLY raw JSON.',
+      userPrompt: [
+        `Rewrite this Short clip using style "${style}": ${styleDirective[style]}`,
+        langDirective,
+        `Clip Title: ${title}`,
+        `Current Hook: ${hook}`,
+        `Current Script: ${transcript}`,
+        `Target Spoken Duration: ~${durationSec} seconds (around ${Math.round(durationSec * 2.4)} words).`,
+        `Return exact JSON: {"hook":"<=140 chars scroll-stopping opening line","transcript":"punchy spoken script","seoTitle":"<=72 chars high-CTR Shorts title","viralScore":94,"hookScore":96,"retentionTips":["tip1","tip2","tip3"]}`,
+      ].join('\n'),
+      preferSarvamFirst: language === 'hi',
+      parse: (rawText) => {
+        const obj = extractJsonObject(rawText);
+        if (obj && typeof obj.transcript === 'string' && obj.transcript.trim()) {
+          return {
+            hook: String(obj.hook || hook || title).slice(0, 300),
+            transcript: String(obj.transcript).trim().slice(0, 3800),
+            seoTitle: String(obj.seoTitle || title).slice(0, 100),
+            viralScore: clampScore(obj.viralScore, 93),
+            hookScore: clampScore(obj.hookScore, 95),
+            retentionTips: Array.isArray(obj.retentionTips)
+              ? obj.retentionTips.slice(0, 4).map((t) => String(t).slice(0, 220))
+              : ['Trigger Boom SFX on frame 1 and Auto-Zoom cut at 3.6s.'],
+          };
+        }
+        return null;
+      },
+      fallback: () => {
+        const prefix =
+          language === 'hinglish'
+            ? style === 'contrarian'
+              ? 'Sach bolun toh 99% log isko bilkul galat tarike se karte hain.'
+              : 'Bhai ye ek 3-second twist dekho jo poora game badal deta hai.'
+            : style === 'contrarian'
+              ? 'Almost everyone gets this completely backwards — watch closely.'
+              : 'Stop scrolling for 3 seconds — this detail changes everything.';
+        const body = `${prefix} ${transcript || title}`.trim().slice(0, 3800);
+        return {
+          hook: prefix,
+          transcript: body,
+          seoTitle: `${title.slice(0, 58)} (Must Watch)`,
+          viralScore: 93,
+          hookScore: 95,
+          retentionTips: [
+            'Open directly on the hook banner + Boom SFX at 0.0s.',
+            'Keep Hormozi/Beast Pop captions enabled for mute scrollers.',
+            'End on a clean loop back to the opening hook.',
+          ],
+        };
+      },
+    });
+
+    const captions = buildTimedWordCaptions(data.transcript, durationSec);
+    return res.json({
+      ...data,
+      captions,
+      provider,
+    });
+  } catch (error) {
+    console.error('AI viral-rewrite error:', error);
+    return res.status(500).json({ error: 'Unable to rewrite viral hook right now.' });
   }
 });
 

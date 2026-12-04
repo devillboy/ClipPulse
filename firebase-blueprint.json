@@ -83,6 +83,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "enabled", "minViralScore", "cadence", "defaultPrivacy", "autoSeoEnabled", "updatedAt"]
+    },
+    "SubscriptionProfile": {
+      "title": "SubscriptionProfile",
+      "description": "Per-user subscription plan tier, billing cycle, and monthly usage counters.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "plan": { "type": "string", "enum": ["free", "pro", "agency"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "yearly"] },
+        "periodKey": { "type": "string", "maxLength": 16 },
+        "extractionsUsed": { "type": "number" },
+        "voiceoversUsed": { "type": "number" },
+        "exportsUsed": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "plan", "billingCycle", "periodKey", "extractionsUsed", "voiceoversUsed", "exportsUsed", "updatedAt"]
     }
   },
   "firestore": {
@@ -92,7 +108,7 @@
     },
     "/users/{userId}/clips/{clipId}": {
       "schema": { "$ref": "#/entities/ViralClip" },
-      "description": "User-owned AI viral short clips with captions, pro edit settings, voiceover metadata, and SEO packs."
+      "description": "User-owned AI viral short clips with captions, facecam, multi-track timeline FX, pro edit settings, voiceover metadata, and SEO packs."
     },
     "/users/{userId}/publishQueue/{jobId}": {
       "schema": { "$ref": "#/entities/PublishJob" },
@@ -101,6 +117,10 @@
     "/users/{userId}/settings/{settingId}": {
       "schema": { "$ref": "#/entities/AutomationRule" },
       "description": "User-owned autopilot publishing preferences."
+    },
+    "/users/{userId}/billing/{billingId}": {
+      "schema": { "$ref": "#/entities/SubscriptionProfile" },
+      "description": "User-owned subscription plan tier and monthly usage quotas."
     }
   }
 }

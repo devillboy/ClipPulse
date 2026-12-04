@@ -15,6 +15,10 @@ interface YouTubeDiscoverViewProps {
   youtubeConnected: boolean;
   isExtracting: boolean;
   extractingVideoId: string | null;
+  remainingExtractionsText?: string;
+  planName?: string;
+  onOpenPricing?: () => void;
+  onCreateManualVideoProject?: (file: File) => void;
   onClipVideo: (video: YouTubeSearchVideo, language: ScriptLanguageOption, autoPublish: boolean) => void;
 }
 
@@ -31,6 +35,10 @@ export const YouTubeDiscoverView: React.FC<YouTubeDiscoverViewProps> = ({
   youtubeConnected,
   isExtracting,
   extractingVideoId,
+  remainingExtractionsText,
+  planName,
+  onOpenPricing,
+  onCreateManualVideoProject,
   onClipVideo,
 }) => {
   const [query, setQuery] = useState('best podcast clips viral moments');
@@ -42,6 +50,7 @@ export const YouTubeDiscoverView: React.FC<YouTubeDiscoverViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [searchSource, setSearchSource] = useState<'youtube_api' | 'youtube_public' | null>(null);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const manualUploadRef = React.useRef<HTMLInputElement | null>(null);
 
   const runSearch = async (
     q: string,
@@ -86,6 +95,51 @@ export const YouTubeDiscoverView: React.FC<YouTubeDiscoverViewProps> = ({
 
   return (
     <div className="max-w-[1280px] mx-auto space-y-6">
+      <input
+        ref={manualUploadRef}
+        type="file"
+        accept="video/mp4,video/quicktime,video/webm,video/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f && onCreateManualVideoProject) onCreateManualVideoProject(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Compact 3-Step Quick-Start Strip for Public Creators */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-[#11141B] border border-[#222733] rounded-xl p-4">
+        <div className="space-y-1">
+          <div className="text-xs font-semibold text-white">01. Pick YouTube or Upload Video</div>
+          <p className="text-xs text-[#94A3B8] leading-snug">
+            Search any YouTube podcast below for AI viral cuts, or upload your own MP4/MOV to edit manually.
+          </p>
+        </div>
+        <div className="space-y-1">
+          <div className="text-xs font-semibold text-white">02. Multi-Track Edit & Creator Facecam</div>
+          <p className="text-xs text-[#94A3B8] leading-snug">
+            Edit 5 live tracks: trim video, add Dual-Cam / Webcam Facecam, drop SFX & zoom punches, and style captions.
+          </p>
+        </div>
+        <div className="flex flex-col justify-between gap-2">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-white">03. Export HD or Auto-Schedule</div>
+            <p className="text-xs text-[#94A3B8] leading-snug">
+              Download mixed 1080p Shorts with beats & SFX or publish straight to YouTube.
+            </p>
+          </div>
+          {onCreateManualVideoProject && (
+            <button
+              type="button"
+              onClick={() => manualUploadRef.current?.click()}
+              className="self-start text-xs font-semibold text-[#E11D48] hover:text-[#FB7185] transition-colors"
+            >
+              Upload raw video & edit manually →
+            </button>
+          )}
+        </div>
+      </section>
+
       {/* Header & Search Command Bar */}
       <section className="bg-[#11141B] border border-[#222733] rounded-xl p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
@@ -94,33 +148,45 @@ export const YouTubeDiscoverView: React.FC<YouTubeDiscoverViewProps> = ({
               Discover YouTube Videos Inside ClipPulse
             </h1>
             <p className="text-sm text-[#94A3B8] mt-1 leading-relaxed">
-              Search any podcast, interview, or trending YouTube video without leaving your workspace. Turn any video into edited 9:16 Shorts with captions, sound effects, and scheduled YouTube uploads in one click.
+              Search any podcast, interview, or trending YouTube video. Turn real moments into edited 9:16 Shorts with Creator Facecam, multi-track SFX, beats, and captions.
             </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 self-start">
-            <span className="text-xs text-[#64748B]">Output Language</span>
-            <div className="flex items-center gap-1 p-1 bg-[#090B0F] border border-[#222733] rounded-lg">
-              {(
-                [
-                  { id: 'en', label: 'English' },
-                  { id: 'hinglish', label: 'Hinglish' },
-                  { id: 'hi', label: 'Hindi' },
-                ] as const
-              ).map((lang) => (
-                <button
-                  key={lang.id}
-                  type="button"
-                  onClick={() => setLanguage(lang.id)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    language === lang.id
-                      ? 'bg-[#222733] text-white'
-                      : 'text-[#94A3B8] hover:text-white'
-                  }`}
-                >
-                  {lang.label}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-center gap-3 shrink-0 self-start">
+            {remainingExtractionsText && (
+              <button
+                type="button"
+                onClick={onOpenPricing}
+                className="text-xs font-mono tabular-nums text-[#94A3B8] hover:text-white transition-colors whitespace-nowrap"
+              >
+                {planName ? `${planName} · ` : ''}
+                {remainingExtractionsText} AI clips
+              </button>
+            )}
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-[#64748B]">Language</span>
+              <div className="flex items-center gap-1 p-1 bg-[#090B0F] border border-[#222733] rounded-lg">
+                {(
+                  [
+                    { id: 'en', label: 'English' },
+                    { id: 'hinglish', label: 'Hinglish' },
+                    { id: 'hi', label: 'Hindi' },
+                  ] as const
+                ).map((lang) => (
+                  <button
+                    key={lang.id}
+                    type="button"
+                    onClick={() => setLanguage(lang.id)}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      language === lang.id
+                        ? 'bg-[#222733] text-white'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    {lang.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>

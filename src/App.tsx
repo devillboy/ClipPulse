@@ -14,18 +14,22 @@ import {
   CheckCircle2,
   AlertCircle,
   Info,
+  Crown,
 } from 'lucide-react';
 import type {
   AiHealthStatus,
   AutomationRule,
+  BillingCycle,
   CaptionStyleOption,
   GroundingSource,
+  PlanTier,
   PrivacyStatus,
   ProjectItem,
   PublishJob,
   PublishPlatform,
   ScriptLanguageOption,
   TrendingTopicItem,
+  UserSubscriptionProfile,
   ViralClip,
   VoiceoverAsset,
   WorkspaceView,
@@ -40,6 +44,7 @@ import {
   markClipPublishedInCloud,
   saveAutomationRuleInCloud,
   saveProjectAndClipsToCloud,
+  saveUserSubscriptionInCloud,
   signInWithGoogle,
   subscribeAuth,
   subscribeUserWorkspace,
@@ -48,6 +53,12 @@ import {
   updatePublishJobResultInCloud,
   updatePublishJobScheduleInCloud,
 } from './lib/firebase';
+import {
+  createDefaultSubscription,
+  formatLimitRemaining,
+  normalizeSubscriptionForCurrentMonth,
+  PLAN_CATALOG,
+} from './lib/plans';
 import { exportClipToHdVideo, pickBackdropForClip } from './lib/canvasRenderer';
 import { extractCompactAudioFromVideoFile } from './lib/audioExtractor';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -57,6 +68,8 @@ import { StudioView } from './components/StudioView';
 import { TrendsView } from './components/TrendsView';
 import { AutoPublishView } from './components/AutoPublishView';
 import { LibraryView } from './components/LibraryView';
+import { PricingView } from './components/PricingView';
+import { UpgradeModal } from './components/UpgradeModal';
 import { PublishConfirmModal } from './components/PublishConfirmModal';
 
 const DEFAULT_AUTOMATION: AutomationRule = {
@@ -74,10 +87,11 @@ const DEFAULT_AUTOMATION: AutomationRule = {
 const VIEW_LABELS: Record<WorkspaceView, string> = {
   discover: 'Discover YouTube',
   clipper: 'Viral Clipper',
-  studio: '9:16 Clip Studio',
+  studio: 'Pro Multi-Track Studio',
   trends: 'Trend Radar',
   autopublish: 'YouTube Automation',
   library: 'Saved Library',
+  pricing: 'Plans & Billing',
 };
 
 interface ToastState {
@@ -134,6 +148,16 @@ function ClipPulseWorkspace() {
   const [clips, setClips] = useState<ViralClip[]>([]);
   const [publishQueue, setPublishQueue] = useState<PublishJob[]>([]);
   const [automationRule, setAutomationRule] = useState<AutomationRule>(DEFAULT_AUTOMATION);
+
+  // SaaS Subscription & Monthly Usage Quotas
+  const [subscription, setSubscription] = useState<UserSubscriptionProfile>(() =>
+    createDefaultSubscription('local')
+  );
+  const [upgradePrompt, setUpgradePrompt] = useState<{
+    feature: string;
+    reason: string;
+  } | null>(null);
+  const planLimits = useMemo(() => PLAN_CATALOG[subscription.plan], [subscription.plan]);
 
   // Client-only media maps
   const [localVideoUrls, setLocalVideoUrls] = useState<Record<string, string>>({});
@@ -214,9 +238,147 @@ function ClipPulseWorkspace() {
       onAutomation: (rule) => {
         if (rule) setAutomationRule(rule);
       },
+      onBilling: (profile) => {
+        if (profile) {
+          setSubscription(normalizeSubscriptionForCurrentMonth(profile));
+        } else {
+          setSubscription(createDefaultSubscription(user.uid));
+        }
+      },
     });
     return unsub;
   }, [user]);
+
+  const updateSubscriptionState = (
+    updater: (prev: UserSubscriptionProfile) => UserSubscriptionProfile
+  ) => {
+    setSubscription((prev) => {
+      const normalized = normalizeSubscriptionForCurrentMonth(prev);
+      const next = {
+        ...updater(normalized),
+        ownerId: user?.uid || 'local',
+        updatedAtIso: new Date().toISOString(),
+      };
+      if (user) {
+        void saveUserSubscriptionInCloud(user.uid, next);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectPlan = (tier: PlanTier, cycle: BillingCycle) => {
+    updateSubscriptionState((prev) => ({
+      ...prev,
+      plan: tier,
+      billingCycle: cycle,
+    }));
+    setUpgradePrompt(null);
+    notify(`Activated ${PLAN_CATALOG[tier].name} plan (${cycle}).`, 'success');
+  };
+
+  const handleUsageIncrement = (kind: 'extraction' | 'voiceover' | 'export') => {
+    updateSubscriptionState((prev) => ({
+      ...prev,
+      extractionsUsed: prev.extractionsUsed + (kind === 'extraction' ? 1 : 0),
+      voiceoversUsed: prev.voiceoversUsed + (kind === 'voiceover' ? 1 : 0),
+      exportsUsed: prev.exportsUsed + (kind === 'export' ? 1 : 0),
+    }));
+  };
+
+  const handleCreateManualVideoProject = async (file: File) => {
+    try {
+      const objectUrl = URL.createObjectURL(file);
+      const durationSec = await readLocalVideoDuration(objectUrl);
+      const nowIso = new Date().toISOString();
+      const projectId = `proj_${Date.now()}`;
+      const clipId = `clip_${Date.now()}_0`;
+      const ownerId = user?.uid || 'local';
+      const cleanName = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Manual Short Edit';
+      const clipEnd = Math.max(6, Math.min(45, durationSec));
+
+      setLocalVideoUrls((prev) => ({ ...prev, [projectId]: objectUrl }));
+
+      const manualClip: ViralClip = {
+        id: clipId,
+        projectId,
+        ownerId,
+        title: cleanName.slice(0, 140),
+        hook: 'Watch this till the end!',
+        transcript: 'Edit your captions or upload a Creator Facecam on Track V2.',
+        startSec: 0,
+        endSec: clipEnd,
+        viralScore: 90,
+        hookScore: 88,
+        pacingScore: 90,
+        topicVelocity: 86,
+        shareability: 92,
+        retentionTips: [
+          'Drop a Zoom Punch or Boom SFX on Track FX every 3-4 seconds',
+          'Add your Creator Facecam on Track V2 for 2x higher watch time',
+        ],
+        captions: [
+          { word: 'WATCH', start: 0.2, end: 0.7, emphasis: true },
+          { word: 'THIS', start: 0.7, end: 1.1, emphasis: false },
+          { word: 'TILL', start: 1.1, end: 1.5, emphasis: false },
+          { word: 'THE', start: 1.5, end: 1.8, emphasis: false },
+          { word: 'END!', start: 1.8, end: 2.6, emphasis: true },
+        ],
+        aspectRatio: '9:16',
+        captionsEnabled: true,
+        captionStyle: 'hormozi',
+        captionPosition: 'bottom',
+        layoutMode: 'smart_crop',
+        colorGrade: 'viral_punch',
+        autoZoom: true,
+        hookBanner: false,
+        playbackSpeed: 1,
+        audioMode: 'original_voice',
+        voiceName: 'Puck',
+        language: 'en',
+        autoDucking: true,
+        musicTrackId: 'tech_pulse',
+        musicVolume: 0.38,
+        voiceVolume: 0.95,
+        sfxPack: 'viral_hits',
+        sfxVolume: 0.72,
+        focalX: 0.5,
+        focalY: 0.5,
+        zoom: 1.05,
+        sfxEvents: [{ id: `sfx_${Date.now()}`, timeSec: 0.1, sfx: 'boom', volume: 0.8 }],
+        zoomKeyframes: [],
+        textOverlays: [],
+        seoTitle: `${cleanName.slice(0, 80)} #shorts`,
+        seoDescription: `Edited manually in ClipPulse Pro Studio.\n\n#shorts #viral`,
+        hashtags: ['#shorts', '#viral', '#creator'],
+        keywords: ['shorts', 'viral'],
+        seoScore: 88,
+        status: 'ready',
+        backdropUrl: pickBackdropForClip(clipId),
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso,
+      };
+
+      const manualProject: ProjectItem = {
+        id: projectId,
+        ownerId,
+        sourceType: 'upload',
+        title: cleanName.slice(0, 220),
+        channelName: 'Manual Studio Edit',
+        durationSec,
+        summary: 'Manual multi-track Short project.',
+        clipCount: 1,
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso,
+      };
+
+      await persistNewProjectAndClips(manualProject, [manualClip], false);
+      setActiveClipId(clipId);
+      setActiveView('studio');
+      notify(`Loaded "${file.name}" into Pro Multi-Track Studio — all 5 tracks ready to edit!`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not open video file for manual editing.', 'error');
+    }
+  };
 
   // Check multi-provider AI Engine status on boot
   useEffect(() => {
@@ -418,6 +580,24 @@ function ClipPulseWorkspace() {
     language: ScriptLanguageOption,
     autoPublish: boolean
   ) => {
+    if (autoPublish && !planLimits.autopilotEnabled) {
+      setUpgradePrompt({
+        feature: 'YouTube Autopilot Queue',
+        reason: `Autopilot scheduling is available on Creator Pro and Agency Studio. You can still Auto-Clip & Edit manually on your ${planLimits.name} plan.`,
+      });
+      return;
+    }
+    if (
+      planLimits.extractionsPerMonth > 0 &&
+      subscription.extractionsUsed >= planLimits.extractionsPerMonth
+    ) {
+      setUpgradePrompt({
+        feature: 'Monthly AI Clip Quota',
+        reason: `You've used all ${planLimits.extractionsPerMonth} AI video extractions included in your ${planLimits.name} plan this month.`,
+      });
+      return;
+    }
+
     setIsExtracting(true);
     setExtractingVideoId(video.videoId);
     setExtractionError(null);
@@ -434,7 +614,7 @@ function ClipPulseWorkspace() {
           descriptionSnippet: video.descriptionSnippet || '',
           transcriptHint: '',
           durationSec: video.durationSec || 600,
-          clipCount: 3,
+          clipCount: Math.min(3, planLimits.maxClipsPerVideo),
           targetPlatform: 'youtube_shorts',
           captionStyle: automationRule.preferredCaptionStyle || 'hormozi',
           language,
@@ -491,6 +671,7 @@ function ClipPulseWorkspace() {
       };
 
       const queuedCount = await persistNewProjectAndClips(newProject, newClips, autoPublish);
+      handleUsageIncrement('extraction');
       const engineLabel = aiData.provider ? ` via ${aiData.provider}` : '';
       const peaksCount = aiData.realVideoIntel?.heatmapPeaksCount || 0;
       const chaptersCount = aiData.realVideoIntel?.chaptersCount || 0;
@@ -534,6 +715,17 @@ function ClipPulseWorkspace() {
     language: ScriptLanguageOption;
     transcriptHint: string;
   }) => {
+    if (
+      planLimits.extractionsPerMonth > 0 &&
+      subscription.extractionsUsed >= planLimits.extractionsPerMonth
+    ) {
+      setUpgradePrompt({
+        feature: 'Monthly AI Clip Quota',
+        reason: `You've used all ${planLimits.extractionsPerMonth} AI video extractions included in your ${planLimits.name} plan this month.`,
+      });
+      return;
+    }
+
     setIsExtracting(true);
     setExtractionError(null);
     setExtractionStage('Inspecting YouTube link metadata and chapters...');
@@ -566,7 +758,7 @@ function ClipPulseWorkspace() {
           descriptionSnippet: meta.descriptionSnippet,
           transcriptHint: combinedNotes,
           durationSec: meta.durationSec,
-          clipCount: params.clipCount,
+          clipCount: Math.min(params.clipCount, planLimits.maxClipsPerVideo),
           targetPlatform: params.targetPlatform,
           captionStyle: params.captionStyle,
           language: params.language,
@@ -628,6 +820,7 @@ function ClipPulseWorkspace() {
       };
 
       const queuedCount = await persistNewProjectAndClips(newProject, newClips, false);
+      handleUsageIncrement('extraction');
       const engineLabel = aiData.provider ? ` (${aiData.provider})` : '';
       const peaksCount = aiData.realVideoIntel?.heatmapPeaksCount || 0;
       const chaptersCount = aiData.realVideoIntel?.chaptersCount || 0;
@@ -662,6 +855,17 @@ function ClipPulseWorkspace() {
     language: ScriptLanguageOption;
     transcriptHint: string;
   }) => {
+    if (
+      planLimits.extractionsPerMonth > 0 &&
+      subscription.extractionsUsed >= planLimits.extractionsPerMonth
+    ) {
+      setUpgradePrompt({
+        feature: 'Monthly AI Clip Quota',
+        reason: `You've used all ${planLimits.extractionsPerMonth} AI video extractions included in your ${planLimits.name} plan this month.`,
+      });
+      return;
+    }
+
     setIsExtracting(true);
     setExtractionError(null);
     setExtractionStage('Reading video timeline...');
@@ -682,7 +886,7 @@ function ClipPulseWorkspace() {
           channelName: 'Local Upload',
           transcriptHint: combinedNotes,
           durationSec,
-          clipCount: params.clipCount,
+          clipCount: Math.min(params.clipCount, planLimits.maxClipsPerVideo),
           targetPlatform: params.targetPlatform,
           captionStyle: params.captionStyle,
           language: params.language,
@@ -732,6 +936,7 @@ function ClipPulseWorkspace() {
       };
 
       const queuedCount = await persistNewProjectAndClips(newProject, newClips, false);
+      handleUsageIncrement('extraction');
       const engineLabel = aiData.provider ? ` (${aiData.provider})` : '';
       notify(
         queuedCount > 0
@@ -786,6 +991,7 @@ function ClipPulseWorkspace() {
         captionPosition: merged.captionPosition,
         layoutMode: merged.layoutMode,
         colorGrade: merged.colorGrade,
+        colorAdjust: merged.colorAdjust,
         autoZoom: merged.autoZoom,
         hookBanner: merged.hookBanner,
         playbackSpeed: merged.playbackSpeed,
@@ -796,11 +1002,17 @@ function ClipPulseWorkspace() {
         autoDucking: merged.autoDucking,
         musicTrackId: merged.musicTrackId,
         musicVolume: merged.musicVolume,
+        musicOffsetSec: merged.musicOffsetSec,
         voiceVolume: merged.voiceVolume,
         sfxPack: merged.sfxPack,
         sfxVolume: merged.sfxVolume,
         focalX: merged.focalX,
+        focalY: merged.focalY,
         zoom: merged.zoom,
+        facecam: merged.facecam,
+        sfxEvents: merged.sfxEvents,
+        zoomKeyframes: merged.zoomKeyframes,
+        textOverlays: merged.textOverlays,
         status: merged.status,
       });
     }
@@ -922,6 +1134,13 @@ function ClipPulseWorkspace() {
   };
 
   const handleRunAutopilotBatch = async () => {
+    if (!planLimits.autopilotEnabled) {
+      setUpgradePrompt({
+        feature: 'YouTube Shorts Autopilot',
+        reason: 'Batch YouTube Shorts scheduling is available on Creator Pro and Agency Studio.',
+      });
+      return;
+    }
     if (!youtubeConnected) {
       notify('Connect your YouTube channel first to run Autopilot Scheduling.', 'error');
       return;
@@ -1028,28 +1247,41 @@ function ClipPulseWorkspace() {
   };
 
   const handleQuickExportClip = async (clip: ViralClip) => {
-    notify('Rendering 1080×1920 HD Short with captions & SFX...', 'info');
+    if (
+      planLimits.exportsPerMonth > 0 &&
+      subscription.exportsUsed >= planLimits.exportsPerMonth
+    ) {
+      setUpgradePrompt({
+        feature: 'Monthly Export Limit',
+        reason: `You've used all ${planLimits.exportsPerMonth} monthly exports on the ${planLimits.name} plan.`,
+      });
+      return;
+    }
+    const targetRes = planLimits.allow1080p ? '1080p' : '720p';
+    notify(`Rendering ${targetRes} Short with captions, beats & SFX...`, 'info');
     try {
       const parent = projectsWithVideo.find((p) => p.id === clip.projectId);
       const { blob, extension } = await exportClipToHdVideo({
         clip,
         localVideoUrl: parent?.localVideoUrl,
         voiceoverBlob: voiceovers[clip.id]?.blob,
-        resolution: '1080p',
+        resolution: targetRes,
+        showWatermark: planLimits.watermarkOnExport,
         onProgress: () => {},
       });
+      handleUsageIncrement('export');
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = `${clip.title
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
-        .slice(0, 40)}-1080p.${extension}`;
+        .slice(0, 40)}-${targetRes}.${extension}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
-      notify('1080p HD Short downloaded.', 'success');
+      notify(`${targetRes} Short downloaded.`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Quick export failed.', 'error');
     }
@@ -1283,10 +1515,11 @@ function ClipPulseWorkspace() {
   }> = [
     { id: 'discover', label: 'Discover YouTube', icon: Compass },
     { id: 'clipper', label: 'Viral Clipper', icon: Scissors },
-    { id: 'studio', label: 'Clip Studio', icon: Sliders },
+    { id: 'studio', label: 'Pro Studio', icon: Sliders },
     { id: 'trends', label: 'Trend Radar', icon: Flame },
     { id: 'autopublish', label: 'Auto-Publish', icon: Youtube },
     { id: 'library', label: 'Saved Library', icon: FolderOpen },
+    { id: 'pricing', label: 'Plans & Billing', icon: Crown },
   ];
 
   return (
@@ -1355,6 +1588,39 @@ function ClipPulseWorkspace() {
             );
           })}
         </nav>
+
+        {/* Compact Plan & Monthly Quota Meter */}
+        <div className="px-4 py-3 border-t border-[#1A1F2B] space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-white">{planLimits.name}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveView('pricing');
+                setMobileMenuOpen(false);
+              }}
+              className="text-[11px] font-medium text-[#E11D48] hover:text-[#FB7185] transition-colors"
+            >
+              {subscription.plan === 'agency' ? 'Manage' : 'Upgrade'}
+            </button>
+          </div>
+          <div className="text-[11px] font-mono tabular-nums text-[#94A3B8]">
+            {formatLimitRemaining(subscription.extractionsUsed, planLimits.extractionsPerMonth)} AI clips
+          </div>
+          {planLimits.extractionsPerMonth > 0 && (
+            <div className="h-1 w-full rounded-full bg-[#181C26] overflow-hidden">
+              <div
+                className="h-full bg-[#E11D48] transition-all"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((subscription.extractionsUsed / planLimits.extractionsPerMonth) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
+        </div>
 
         {/* Bottom Workspace Account / Cloud Sync */}
         <div className="p-4 border-t border-[#222733] space-y-3">
@@ -1477,6 +1743,13 @@ function ClipPulseWorkspace() {
               youtubeConnected={youtubeConnected}
               isExtracting={isExtracting}
               extractingVideoId={extractingVideoId}
+              remainingExtractionsText={formatLimitRemaining(
+                subscription.extractionsUsed,
+                planLimits.extractionsPerMonth
+              )}
+              planName={planLimits.name}
+              onOpenPricing={() => setActiveView('pricing')}
+              onCreateManualVideoProject={handleCreateManualVideoProject}
               onClipVideo={handleClipDiscoveredVideo}
             />
           )}
@@ -1510,6 +1783,10 @@ function ClipPulseWorkspace() {
               allClips={clips}
               youtubeConnected={youtubeConnected}
               voiceover={activeClip ? voiceovers[activeClip.id] || null : null}
+              planLimits={planLimits}
+              subscription={subscription}
+              onUsageIncrement={(kind) => handleUsageIncrement(kind)}
+              onRequestUpgrade={(reason, feature) => setUpgradePrompt({ feature, reason })}
               onVoiceoverGenerated={handleVoiceoverGenerated}
               onSelectClip={(c) => setActiveClipId(c.id)}
               onUpdateClip={handleUpdateClip}
@@ -1525,6 +1802,7 @@ function ClipPulseWorkspace() {
                   'success'
                 );
               }}
+              onCreateManualVideoProject={handleCreateManualVideoProject}
               onOpenPublishModal={(clip) => {
                 setPublishError(null);
                 setPublishModalJobId(null);
@@ -1604,8 +1882,32 @@ function ClipPulseWorkspace() {
               onGoToClipper={() => setActiveView('clipper')}
             />
           )}
+
+          {activeView === 'pricing' && (
+            <PricingView
+              subscription={subscription}
+              isSignedIn={Boolean(user)}
+              onSelectPlan={handleSelectPlan}
+              onSignInPrompt={handleGoogleSignIn}
+            />
+          )}
         </main>
       </div>
+
+      {/* Focused Plan Upgrade Modal */}
+      {upgradePrompt && (
+        <UpgradeModal
+          feature={upgradePrompt.feature}
+          reason={upgradePrompt.reason}
+          currentPlan={subscription.plan}
+          onClose={() => setUpgradePrompt(null)}
+          onUpgrade={handleSelectPlan}
+          onViewAllPlans={() => {
+            setUpgradePrompt(null);
+            setActiveView('pricing');
+          }}
+        />
+      )}
 
       {/* Explicit YouTube Upload & Scheduling Confirmation Modal */}
       {publishModalClip && (

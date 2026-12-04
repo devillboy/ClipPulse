@@ -44,6 +44,35 @@ service cloud.firestore {
       return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is map);
     }
 
+    function isValidColorAdjust(c) {
+      return c is map
+        && c.keys().hasOnly(['brightness', 'contrast', 'saturation'])
+        && c.brightness is number && c.brightness >= 0.5 && c.brightness <= 1.6
+        && c.contrast is number && c.contrast >= 0.5 && c.contrast <= 1.7
+        && c.saturation is number && c.saturation >= 0 && c.saturation <= 2.2;
+    }
+
+    function isValidFacecamConfig(f) {
+      return f is map
+        && f.keys().hasOnly([
+          'enabled', 'sourceMode', 'layout', 'pipX', 'pipY', 'pipScale',
+          'cropX', 'cropY', 'cropZoom', 'mirror', 'borderHex', 'volume', 'startOffsetSec'
+        ])
+        && f.enabled is bool
+        && f.sourceMode in ['off', 'crop_same_video', 'upload_or_record']
+        && f.layout in ['split_bottom', 'split_top', 'pip_circle', 'pip_card']
+        && f.pipX is number && f.pipX >= 0 && f.pipX <= 1
+        && f.pipY is number && f.pipY >= 0 && f.pipY <= 1
+        && f.pipScale is number && f.pipScale >= 0.14 && f.pipScale <= 0.65
+        && f.cropX is number && f.cropX >= 0 && f.cropX <= 1
+        && f.cropY is number && f.cropY >= 0 && f.cropY <= 1
+        && f.cropZoom is number && f.cropZoom >= 1 && f.cropZoom <= 3.5
+        && f.mirror is bool
+        && f.borderHex is string && f.borderHex.size() <= 16
+        && f.volume is number && f.volume >= 0 && f.volume <= 1
+        && f.startOffsetSec is number && f.startOffsetSec >= 0 && f.startOffsetSec <= 3600;
+    }
+
     // Entity validation blueprints (synchronized with firebase-blueprint.json)
     function isValidProject(data) {
       return data.keys().hasAll(['id', 'ownerId', 'sourceType', 'title', 'durationSec', 'clipCount', 'createdAt', 'updatedAt'])
@@ -81,10 +110,10 @@ service cloud.firestore {
       return s is map
         && s.keys().hasOnly([
           'aspectRatio', 'captionsEnabled', 'captionStyle', 'captionPosition', 'layoutMode',
-          'colorGrade', 'autoZoom', 'hookBanner', 'playbackSpeed',
+          'colorGrade', 'colorAdjust', 'autoZoom', 'hookBanner', 'playbackSpeed',
           'audioMode', 'voiceName', 'voiceStyle', 'language', 'autoDucking',
-          'musicTrackId', 'musicVolume', 'voiceVolume', 'sfxPack', 'sfxVolume',
-          'focalX', 'zoom'
+          'musicTrackId', 'musicVolume', 'musicOffsetSec', 'voiceVolume', 'sfxPack', 'sfxVolume',
+          'focalX', 'focalY', 'zoom', 'facecam', 'sfxEvents', 'zoomKeyframes', 'textOverlays'
         ])
         && s.aspectRatio in ['9:16', '1:1', '4:5']
         && (!('captionsEnabled' in s) || s.captionsEnabled is bool)
@@ -92,6 +121,7 @@ service cloud.firestore {
         && s.captionPosition in ['top', 'middle', 'bottom']
         && s.layoutMode in ['smart_crop', 'blur_fill', 'split_cinema']
         && s.colorGrade in ['none', 'viral_punch', 'cinematic_teal', 'warm_creator', 'noir_contrast']
+        && (!('colorAdjust' in s) || isValidColorAdjust(s.colorAdjust))
         && s.autoZoom is bool
         && s.hookBanner is bool
         && s.playbackSpeed is number && s.playbackSpeed >= 0.75 && s.playbackSpeed <= 1.5
@@ -102,11 +132,17 @@ service cloud.firestore {
         && s.autoDucking is bool
         && s.musicTrackId is string && s.musicTrackId.size() <= 64
         && s.musicVolume is number && s.musicVolume >= 0 && s.musicVolume <= 1
+        && (!('musicOffsetSec' in s) || (s.musicOffsetSec is number && s.musicOffsetSec >= 0 && s.musicOffsetSec <= 3600))
         && s.voiceVolume is number && s.voiceVolume >= 0 && s.voiceVolume <= 1
         && s.sfxPack in ['viral_hits', 'cinematic_whoosh', 'creator_pops', 'off']
         && s.sfxVolume is number && s.sfxVolume >= 0 && s.sfxVolume <= 1
         && s.focalX is number && s.focalX >= 0 && s.focalX <= 1
-        && s.zoom is number && s.zoom >= 1 && s.zoom <= 2.5;
+        && (!('focalY' in s) || (s.focalY is number && s.focalY >= 0 && s.focalY <= 1))
+        && s.zoom is number && s.zoom >= 1 && s.zoom <= 2.5
+        && (!('facecam' in s) || isValidFacecamConfig(s.facecam))
+        && (!('sfxEvents' in s) || isMapArrayBounded(s.sfxEvents, 32))
+        && (!('zoomKeyframes' in s) || isMapArrayBounded(s.zoomKeyframes, 24))
+        && (!('textOverlays' in s) || isMapArrayBounded(s.textOverlays, 16));
     }
 
     function isValidClipSeo(seo) {
@@ -195,6 +231,25 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSubscriptionProfile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'plan', 'billingCycle', 'periodKey',
+          'extractionsUsed', 'voiceoversUsed', 'exportsUsed', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'plan', 'billingCycle', 'periodKey',
+          'extractionsUsed', 'voiceoversUsed', 'exportsUsed', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128
+        && data.plan in ['free', 'pro', 'agency']
+        && data.billingCycle in ['monthly', 'yearly']
+        && data.periodKey is string && data.periodKey.size() <= 16
+        && data.extractionsUsed is number && data.extractionsUsed >= 0 && data.extractionsUsed <= 100000
+        && data.voiceoversUsed is number && data.voiceoversUsed >= 0 && data.voiceoversUsed <= 100000
+        && data.exportsUsed is number && data.exportsUsed >= 0 && data.exportsUsed <= 100000
+        && data.updatedAt is timestamp;
+    }
+
     // User-scoped projects
     match /users/{userId}/projects/{projectId} {
       allow get: if isOwner(userId) && isValidId(projectId) && (resource == null || existing().ownerId == request.auth.uid);
@@ -238,7 +293,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Visual, caption, timeline, voiceover, SFX, and audio studio edits
+          // Action 1: Visual, facecam, caption, timeline FX, voiceover, SFX, and audio studio edits
           incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'hook', 'transcript', 'startSec', 'endSec', 'captions',
             'studio', 'status', 'updatedAt'
@@ -311,6 +366,27 @@ service cloud.firestore {
           'autoSeoEnabled', 'preferredCaptionStyle', 'preferredMusicTrack', 'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(settingId) && existing().ownerId == request.auth.uid;
+    }
+
+    // User-scoped subscription & monthly usage billing profile
+    match /users/{userId}/billing/{billingId} {
+      allow get: if isOwner(userId) && isValidId(billingId) && (resource == null || existing().ownerId == request.auth.uid);
+      allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(billingId)
+        && isValidSubscriptionProfile(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(billingId)
+        && isValidSubscriptionProfile(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'plan', 'billingCycle', 'periodKey',
+          'extractionsUsed', 'voiceoversUsed', 'exportsUsed', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(billingId) && existing().ownerId == request.auth.uid;
     }
   }
 }
